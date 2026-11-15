@@ -1,4 +1,4 @@
 {
   "meta.title": "Sidebar icon bar",
-  "meta.description": "Turns the panel list under New Session into one row of text-less icon buttons (whichever panels the host registers), with a switch at the row end to flip between the icon row and the original list."
+  "meta.description": "Turns the panel list under New Session in the left sidebar into one row of text-less icon buttons (the panels are whatever the host registered). Icons reorder by dragging, a switch at the row end swaps between the original list and the icon row, and three scan modes control how often the row re-aligns."
 }
