@@ -32,7 +32,14 @@
     并兼容早期布尔草案（`true`→dynamic、`false`→static）。
   - `config.js` 的 `scanMode` 标了 `.volatile()`，改配置不会重启整个宿主插件行。
 
-### 修复
+### 变更
+
+- **样式表拆到 `client.css.js`。** `client.js` 从 1296 行降到 1122 行：
+  208 行的 `buildCss()` 连同它的选择器展开逻辑移进同包 chunk，用
+  `require.async('./client.css.js')` 载入。宿主的服务端会投递与 `client.js`
+  同目录、匹配 `client.*.js` 的文件，chunk 以 `__ModuleLoader__.load({ chunk })`
+  注册；`installStyle()` 改为异步注入，卸载早于 chunk 到达时注入会被丢弃。
+  `package.json` 的 `files` 同步补上该文件，否则 npm 包会漏掉它。
 
 - **插件页没有配置表单。** 1.4.0 初版只声明了 `Config` schema，以为插件页会据此
   自动生成表单——实际上 `plugins.row.config` 是 **keyed 插槽**，行上的「配置」
@@ -71,6 +78,8 @@
   观察器唤醒 / 交互唤醒，验证三档在流式与点击下的唤醒次数。
 - 新增 `[settings]` 组：配置页确实注册进 `plugins.row.config`、key 是「包名#行 id」、
   三档与 `config.js` 一致、卸载后撤销注册。
+- 新增 `.debug/chunk-e2e.mjs`：真实 Chromium 里按宿主契约注册主 bundle 与
+  chunk、走 `require.async` 桥接，确认样式表确实注入文档（7 项）。
 - 新增 `.debug/settings-page-probe.mjs`：真实 React 渲染配置页并驱动它（20 项）——
   三档在列、当前值取自 Host、未改动时保存禁用、选择后保存只发一次 `mutate`
   且带 revision、summary 视图显示档位名、覆盖状态显示「已自定义」并支持恢复默认

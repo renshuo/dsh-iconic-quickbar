@@ -260,8 +260,8 @@ dsh-iconic-quickbar/
 ├── cordis.patch.yml    # 插入 loader 条目（id: dsh-iconic-quickbar）
 ├── config.js           # 配置 schema（scanMode），Host 与 Client 共用常量
 ├── index.js            # Host 半部：把配置经 webserver/index-inject 下发到页面
-├── client.js           # 浏览器半部：注入样式 + 挂载开关 + 拖动排序 + 扫描模式
-│                       #   并注册配置页（plugins.row.config）
+├── client.js           # 浏览器半部：挂载开关 + 拖动排序 + 扫描模式 + 配置页
+├── client.css.js       # 同包 chunk：图标行样式表，经 require.async 载入
 ├── locale/             # zh/en 显示名与描述
 │   ├── en.json
 │   └── zh.json
@@ -320,7 +320,9 @@ nav 重挂后不装回开关）而 `interactive` 一次 `pointerdown` 即自愈�
 然后量尺寸并截图（54 项断言 + `.debug/*.png`）。其中有一组专门比对三档扫描模式的
 截图**逐字节一致**——三档只改变"什么时候对齐"，绝不改变对齐结果。
 宿主改版导致的行结构变化、行高变化、开关与原版行的对齐偏移，都在这里暴露——
-0.2.2 那层列表项 `<div>` 就是这么发现的。缺少 Playwright / Chromium 时它会
+0.2.2 那层列表项 `<div>` 就是这么发现的。
+`client.css.js` 是宿主支持的同包 chunk（`client.*.js`），测试里按宿主的方式
+注册并解析它，不是简单把源码拼进来。缺少 Playwright / Chromium 时它会
 打印原因并跳过，不影响 `npm test`。
 
 ## 兼容性

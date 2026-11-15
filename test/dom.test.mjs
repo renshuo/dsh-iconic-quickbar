@@ -26,6 +26,8 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 
 const SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+/** The package-local chunk `client.js` pulls in with `require.async`. */
+const CSS_CHUNK = readFileSync(new URL('../client.css.js', import.meta.url), 'utf8')
 
 // ---------------------------------------------------------------- harness
 
@@ -140,7 +142,7 @@ function fixture(shape, wide) {
  *   to simulate a page the Host never injected into); `pageConfig` overrides
  *   the whole global, for shape tests.
  */
-function boot(fixtureHtml, options = {}) {
+async function boot(fixtureHtml, options = {}) {
   const dom = new JSDOM(fixtureHtml, { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
@@ -259,8 +261,50 @@ function boot(fixtureHtml, options = {}) {
     },
   }
 
-  const plugin = captured.factory(() => ({}))
+  // `require.async` is how the bundle reaches its sibling chunk, so the stand-in
+  // has to speak the same contract the host does: executing a chunk script
+  // registers it through __ModuleLoader__.load, then its exports come back.
+  /** @type {Map<string, any>} */
+  const chunks = new Map()
+  // The Plugins-page contribution needs React (and optionally the shared form
+  // chrome). A tiny element factory is enough: the suite asserts the slot
+  // registration, not the rendered tree — the real render is exercised in
+  // .debug/settings-page-probe.mjs against actual React 18.
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: value => ({ current: value }),
+  }
+  const requireStub = spec => {
+    if (spec === 'react') return React
+    if (spec === '@deepseek-ai/dsh-client-ui-primitives') {
+      return { SettingsForm: props => React.createElement('div', props) }
+    }
+    throw new Error(`unexpected require: ${spec}`)
+  }
+  requireStub.async = async spec => {
+    if (!spec.startsWith('./')) throw new Error(`unexpected async require: ${spec}`)
+    const fileName = spec.slice(2)
+    if (chunks.has(fileName)) return chunks.get(fileName)
+    const loader = window.__ModuleLoader__
+    let registration = null
+    const previousLoad = loader.load
+    loader.load = def => { registration = def }
+    try {
+      new Function('window', `const globalThis = window;\n${CSS_CHUNK}`)(window)
+    } finally { loader.load = previousLoad }
+    if (registration === null) throw new Error(`chunk did not register: ${fileName}`)
+    if (registration.chunk !== fileName) throw new Error(`chunk id mismatch: ${registration.chunk}`)
+    const exports = registration.factory(requireStub)
+    chunks.set(fileName, exports)
+    return exports
+  }
+
+  const plugin = captured.factory(requireStub)
   plugin.apply(ctx)
+  // The stylesheet arrives on a promise; let it settle before the caller reads
+  // `styles`, which is what every assertion below looks at.
+  await new Promise(resolve => setTimeout(resolve, 0))
 
   const css = styles.length > 0 ? styles[0].textContent.replace(/\/\*[\s\S]*?\*\//g, '') : ''
   return {
@@ -282,9 +326,9 @@ const unique = list => [...new Set(list)]
 // ================================================================ invariants
 
 /** Rules whose effect is the same in every fixture; checked once. */
-function stylesheetSuite() {
+async function stylesheetSuite() {
   scope = 'stylesheet'
-  const env = boot(fixture('wrapped', true))
+  const env = await boot(fixture('wrapped', true))
   const R = env.rules
   const css = env.css
   const rowRule = R.find(r => /flex-direction:\s*row/.test(r.body))
@@ -319,7 +363,7 @@ function stylesheetSuite() {
 /** @param {string} kind @param {'wrapped'|'flat'} shape @param {boolean} wide */
 async function suite(kind, shape, wide) {
   scope = kind
-  const env = boot(fixture(shape, wide))
+  const env = await boot(fixture(shape, wide))
   const { document } = env
   const R = env.rules
 
@@ -580,7 +624,7 @@ function visualOrder(nav) {
 
 // ================================================================ tests
 
-stylesheetSuite()
+await stylesheetSuite()
 for (const shape of ['wrapped', 'flat']) {
   await suite(`${shape}/expanded`, shape, true)
   await suite(`${shape}/collapsed`, shape, false)
@@ -597,7 +641,7 @@ for (const shape of ['wrapped', 'flat']) {
  */
 async function dragSuite(shape) {
   scope = `${shape}/drag`
-  const env = boot(fixture(shape, true))
+  const env = await boot(fixture(shape, true))
   const { document, window } = env
   const nav = document.getElementById('nav')
   const orderKey = 'dsh-iconic-quickbar:order'
@@ -842,7 +886,7 @@ async function scanModeSuite() {
   group('扫描模式：安装了什么')
   const envs = new Map()
   for (const [label, options] of SCAN_CASES) {
-    envs.set(label, boot(fixture('wrapped', true), options))
+    envs.set(label, await boot(fixture('wrapped', true), options))
   }
   const dyn = footprint(envs.get('dynamic'))
   check('dynamic 建两个观察器（body + html）', dyn.observers === 2 && dyn.observing === 2)
@@ -873,24 +917,21 @@ async function scanModeSuite() {
 
   // ---- configuration shapes --------------------------------------------
   group('扫描模式：配置读取')
-  const readOf = (pageConfig) => {
-    const env = boot(fixture('wrapped', true), { pageConfig })
-    return footprint(env)
+  const readOf = async (pageConfig) => footprint(await boot(fixture('wrapped', true), { pageConfig }))
+  check('缺失字段 → dynamic', (await readOf({})).observers === 2)
+  check('null → dynamic', (await readOf(null)).observers === 2)
+  check('未知字符串 → dynamic', (await readOf({ scanMode: 'bogus' })).observers === 2)
+  check('数字 → dynamic', (await readOf({ scanMode: 3 })).observers === 2)
+  check('早期布尔草案 true → dynamic', (await readOf({ scanMode: true })).observers === 2)
+  {
+    const f = await readOf({ scanMode: false })
+    check('早期布尔草案 false → static', f.observers === 0 && f.nudges.length === 0)
   }
-  check('缺失字段 → dynamic', readOf({}).observers === 2)
-  check('null → dynamic', readOf(null).observers === 2)
-  check('未知字符串 → dynamic', readOf({ scanMode: 'bogus' }).observers === 2)
-  check('数字 → dynamic', readOf({ scanMode: 3 }).observers === 2)
-  check('早期布尔草案 true → dynamic', readOf({ scanMode: true }).observers === 2)
-  check('早期布尔草案 false → static', (() => {
-    const f = readOf({ scanMode: false })
-    return f.observers === 0 && f.nudges.length === 0
-  })())
-  check('字符串 interactive 生效', readOf({ scanMode: 'interactive' }).nudges.length === 4)
-  check('字符串 static 生效', (() => {
-    const f = readOf({ scanMode: 'static' })
-    return f.observers === 0 && f.nudges.length === 0
-  })())
+  check('字符串 interactive 生效', (await readOf({ scanMode: 'interactive' })).nudges.length === 4)
+  {
+    const f = await readOf({ scanMode: 'static' })
+    check('字符串 static 生效', f.observers === 0 && f.nudges.length === 0)
+  }
 
   // ---- click still works in every mode --------------------------------
   group('扫描模式：点开关仍能互相切换')
@@ -916,7 +957,7 @@ async function scanModeSuite() {
   // ---- each mode's known trade-off ------------------------------------
   group('扫描模式：static 不自愈（已知行为）')
   {
-    const env = boot(fixture('wrapped', true), { scanMode: 'static' })
+    const env = await boot(fixture('wrapped', true), { scanMode: 'static' })
     const { document } = env
     const nav = document.querySelector('#nav')
     // A panel the host adds later: React would create a brand-new row node.
@@ -938,13 +979,13 @@ async function scanModeSuite() {
 
     // One click is impossible now — the switch is gone — so recovery is a
     // reload, which this asserts by re-booting the same fixture.
-    const again = boot(fixture('wrapped', true), { scanMode: 'static' })
+    const again = await boot(fixture('wrapped', true), { scanMode: 'static' })
     check('static 刷新后开关回来', again.document.querySelector('.iqb-toggle') !== null)
   }
 
   group('扫描模式：interactive 交互后自愈')
   {
-    const env = boot(fixture('wrapped', true), { scanMode: 'interactive' })
+    const env = await boot(fixture('wrapped', true), { scanMode: 'interactive' })
     const { document } = env
     const nav = document.querySelector('#nav')
     // Appended at the end, i.e. AFTER the switch — this is the insert shape that
@@ -968,7 +1009,7 @@ async function scanModeSuite() {
 
   group('扫描模式：interactive 流式期不自查')
   {
-    const env = boot(fixture('wrapped', true), { scanMode: 'interactive' })
+    const env = await boot(fixture('wrapped', true), { scanMode: 'interactive' })
     const { document } = env
     const before = env.lifecycle.rafTotal ?? 0
     // A streaming conversation rewrites text nodes every frame and involves no
@@ -992,7 +1033,7 @@ async function scanModeSuite() {
     // hold: the burst collapses to ONE alignment, and a follow-up event inside
     // the cooldown queues nothing extra. Both are observed the same way — via
     // the switch being re-seated at the row's end.
-    const env = boot(fixture('wrapped', true), { scanMode: 'interactive' })
+    const env = await boot(fixture('wrapped', true), { scanMode: 'interactive' })
     const { document, window } = env
     const nav = document.querySelector('#nav')
     const seated = () => nav.lastElementChild?.classList.contains('iqb-toggle') === true
@@ -1033,7 +1074,7 @@ async function scanModeSuite() {
   {
     // Covers the fix in sync(): a row inserted after the switch pushes it off
     // the row's end, and the next alignment appends it back.
-    const env = boot(fixture('wrapped', true), { scanMode: 'dynamic' })
+    const env = await boot(fixture('wrapped', true), { scanMode: 'dynamic' })
     const { document } = env
     const nav = document.querySelector('#nav')
     nav.insertAdjacentHTML('beforeend',
@@ -1111,9 +1152,9 @@ async function scanModeSuite() {
  * `plugins.row.config` is a keyed slot, so a bundle that only declares a schema
  * has no editable form. These assertions exist because that gap was real.
  */
-function settingsPageSuite() {
+async function settingsPageSuite() {
   scope = 'settings'
-  const env = boot(fixture('wrapped', true), { scanMode: 'static' })
+  const env = await boot(fixture('wrapped', true), { scanMode: 'static' })
   const reg = env.registrations.find(r => r.name === 'plugins.row.config')
 
   group('配置页：注册')
@@ -1140,7 +1181,7 @@ function settingsPageSuite() {
 
 // The scan-mode suite defines its fixtures below the driver, so it runs here.
 await scanModeSuite()
-settingsPageSuite()
+await settingsPageSuite()
 
 // ================================================================ summary
 

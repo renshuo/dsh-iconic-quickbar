@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "client.js",
+    "client.css.js",
     "config.js",
     "cordis.patch.yml",
     "locale/*.json",

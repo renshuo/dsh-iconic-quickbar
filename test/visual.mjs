@@ -21,13 +21,15 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(ROOT, '.debug')
 const DSH_REPO = process.env.DSH_REPO ?? '/home/backup/app/deepseek-harness/deepseek-harness'
 const SOURCE = readFileSync(join(ROOT, 'client.js'), 'utf8')
+/** The package-local chunk supplying the stylesheet; `client.js` awaits it. */
+const CSS_CHUNK = readFileSync(join(ROOT, 'client.css.js'), 'utf8')
 
 /** Give up with a readable reason instead of a stack trace. */
 function skip(reason) {
@@ -126,7 +128,7 @@ const more = (c, wide) => `
       </button></span>`
 
 /** The harness page: host CSS, host DOM, the plugin's real client module. */
-function page({ sidebarCss, themeCss, prefix, wide, scanMode }) {
+function page({ sidebarCss, themeCss, prefix, wide, scanMode, cssChunkUrl }) {
   const labels = ['插件', '自动化任务', '任务看板', '待办', '资料馆']
   const configScript = scanMode === undefined
     ? ''
@@ -143,11 +145,32 @@ ${more(prefix, wide)}
   </nav>
 </div>
 ${configScript}
-<script>window.__ModuleLoader__ = { load: def => { window.__mod = def } }</script>
+<script>
+  window.__chunks = {}
+  window.__ModuleLoader__ = { load: def => {
+    if (def.chunk !== undefined) window.__chunks[def.chunk] = def.factory((s) => { throw new Error('chunk require: ' + s) })
+    else window.__mod = def
+  } }
+</script>
+<script src="${cssChunkUrl}"></script>
 <script>${SOURCE}</script>
 <script>
+  // The bundle resolves its stylesheet through require.async. The harness page
+  // is written next to client.js, so the chunk loads exactly as the host serves
+  // it: a script tag for client.css.js registers itself through
+  // __ModuleLoader__.load with a chunk field, and require.async resolves it.
+  const chunks = {}
+  const req = spec => { throw new Error('unexpected require: ' + spec) }
+  req.async = async spec => {
+    const fileName = spec.slice(2)
+    if (chunks[fileName] !== undefined) return chunks[fileName]
+    const id = window.__mod.id + '/' + fileName
+    if (window.__chunks[fileName] === undefined) throw new Error('chunk not preloaded: ' + fileName)
+    chunks[fileName] = window.__chunks[fileName]
+    return chunks[fileName]
+  }
   const dicts = {}
-  window.__mod.factory(() => ({})).apply({
+  window.__mod.factory(req).apply({
     effect: fn => fn(),
     locale: {
       register: (ns, d) => { dicts[ns] = d; return () => {} },
@@ -215,13 +238,16 @@ async function main() {
   if (executable === null) skip('no Chromium build (set DSH_CHROMIUM)')
 
   mkdirSync(OUT, { recursive: true })
+  // The harness pages are written into OUT, so the chunk is referenced relative
+  // to them; the file itself stays beside client.js in the package root.
+  const cssChunkUrl = relative(OUT, join(ROOT, 'client.css.js')).split(sep).join('/')
   const browser = await chromium.launch({ headless: true, executablePath: executable })
   const context = await browser.newContext({ viewport: { width: 420, height: 560 }, deviceScaleFactor: 2 })
 
   for (const wide of [true, false]) {
     const width = wide ? 'expanded' : 'rail'
     const file = join(OUT, `harness-${width}.html`)
-    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide }))
+    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide, cssChunkUrl }))
 
     const tab = await context.newPage()
     tab.on('pageerror', error => console.log('  pageerror:', error.message))
@@ -303,7 +329,7 @@ async function main() {
   const shots = new Map()
   for (const scanMode of ['dynamic', 'interactive', 'static']) {
     const file = join(OUT, `harness-scan-${scanMode}.html`)
-    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide: true, scanMode }))
+    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide: true, scanMode, cssChunkUrl }))
     const tab = await context.newPage()
     const errors = []
     tab.on('pageerror', error => errors.push(error.message))
@@ -329,7 +355,7 @@ async function main() {
   // must still work, and the native list must come back with its geometry.
   {
     const file = join(OUT, 'harness-scan-static-click.html')
-    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide: true, scanMode: 'static' }))
+    writeFileSync(file, page({ sidebarCss: sidebar.css, themeCss, prefix: sidebar.prefix, wide: true, scanMode: 'static', cssChunkUrl }))
     const tab = await context.newPage()
     await tab.goto(`file://${file}`)
     await tab.waitForTimeout(250)
