@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支/PR 上的新提交自动取消旧的重复运行，省 runner 时间。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 质量门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # jsdom 29 要求 Node 20.19+/22.13+/24+；22 是 LTS，覆盖下限。
+          node-version: '22'
+          cache: npm
+
+      - name: 安装依赖（锁定版本）
+        run: npm ci
+
+      # npmjs 官方源做审计；本仓库锁文件当前（jsdom 29.1.1）为 0 漏洞。
+      - name: 安全审计
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: 单元测试（jsdom）
+        run: npm test
+
+      # 像素校验依赖宿主的编译产物，CI 上没有宿主时脚本会自行跳过，
+      # 因此这里单独列一步，日志可见、不算失败。
+      - name: 像素校验（缺宿主时自动跳过）
+        run: npm run test:visual

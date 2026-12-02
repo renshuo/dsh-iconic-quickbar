@@ -1,0 +1,38 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: 发布到 npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing 用 OIDC，无需 2FA / token
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 发布前跑一遍测试
+        run: npm test
+
+      # npm 需先在网页端把本仓库配置为 Trusted Publisher
+      # (Provider=GitHub Actions, Owner=renshuo, Repo=dsh-iconic-quickbar, Workflow=publish.yml)。
+      - name: 发布（含 provenance，绕过 2FA）
+        run: npm publish --provenance --access public
