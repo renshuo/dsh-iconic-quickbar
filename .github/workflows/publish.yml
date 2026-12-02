@@ -26,11 +26,23 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      # Trusted Publishing 需要 npm >= 11.5.1；Node 22 自带的 10.x 不支持 OIDC 发布。
+      - name: 升级 npm
+        run: npm install -g npm@latest
+
       - name: 安装依赖
         run: npm ci
 
       - name: 发布前跑一遍测试
         run: npm test
+
+      # 版本不一致时直接失败，避免 tag 与 package.json 版本漂移后发布错版本。
+      - name: 校验 tag 与 package.json 版本一致
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          echo "package.json=$pkg  tag=$tag"
+          [ "$pkg" = "$tag" ] || { echo "::error::tag $tag 与 package.json 版本 $pkg 不一致"; exit 1; }
 
       # npm 需先在网页端把本仓库配置为 Trusted Publisher
       # (Provider=GitHub Actions, Owner=renshuo, Repo=dsh-iconic-quickbar, Workflow=publish.yml)。
