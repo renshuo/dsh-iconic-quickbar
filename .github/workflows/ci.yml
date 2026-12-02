@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # jsdom 29 要求 Node 20.19+/22.13+/24+；22 是 LTS，覆盖下限。
           node-version: '22'
