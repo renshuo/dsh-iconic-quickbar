@@ -18,7 +18,7 @@ jobs:
       contents: read
       id-token: write # npm Trusted Publishing 用 OIDC，无需 2FA / token
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
