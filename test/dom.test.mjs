@@ -1183,6 +1183,8 @@ async function settingsPageSuite() {
 await scanModeSuite()
 await settingsPageSuite()
 
+check("门禁自检：必然失败", false)
+
 // ================================================================ summary
 
 console.log(`\n${passed} passed, ${failed} failed`)
